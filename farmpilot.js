@@ -1,5 +1,5 @@
 /*!
- * FarmPilot v1.0.0 – Farm-Assistent-Helfer für Die Stämme (nur Barbaren)
+ * FarmPilot v1.0.1 – Farm-Assistent-Helfer für Die Stämme (nur Barbaren)
  *
  * Regeln, an die sich das Skript hält:
  *  - liest nur Seiten der eigenen Welt (Farm-Assistent, Truppenübersicht,
@@ -18,7 +18,7 @@
   if (game_data.screen !== 'am_farm') { location.href = game_data.link_base_pure + 'am_farm'; return; }
   if (window.FarmPilot) { window.FarmPilot.toggle(); return; }
 
-  const VERSION = '1.0.0';
+  const VERSION = '1.0.1';
   const K = k => 'farmpilot_' + game_data.world + '_' + k;
   const load = (k, d) => { try { const v = localStorage.getItem(K(k)); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
   const save = (k, v) => { try { localStorage.setItem(K(k), JSON.stringify(v)); } catch (e) { console.warn('FarmPilot: Speichern fehlgeschlagen', e); } };
@@ -381,8 +381,9 @@
   function openSpecial(i) {
     const s = SPECIAL[i];
     if (!s) return;
-    let url = linkFor(s.v.id, 'place&target=' + s.r.id + '&from=simulator');
-    Object.entries(s.need).forEach(([u, n]) => { url += '&att_' + u + '=' + n; });
+    // gleiches Muster wie der Versammlungsplatz-Link im Farm-Assistenten: Ziel per ID, Truppen als Parameter
+    let url = linkFor(s.v.id, 'place&target=' + s.r.id);
+    Object.entries(s.need).forEach(([u, n]) => { if (n > 0) url += '&' + u + '=' + n; });
     const t = T[s.r.id] || (T[s.r.id] = { q: 1, sent: [] });
     t.specialUntil = Date.now() + 30 * 60000;
     t.seen = Date.now();
