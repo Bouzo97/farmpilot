@@ -1,5 +1,5 @@
 /*!
- * FarmPilot v1.1.0 – Farm-Assistent-Helfer für Die Stämme (nur Barbaren)
+ * FarmPilot v1.2.0 – Farm-Assistent-Helfer für Die Stämme (nur Barbaren)
  *
  * Regeln, an die sich das Skript hält:
  *  - liest nur Seiten der eigenen Welt (Farm-Assistent, Truppenübersicht,
@@ -18,7 +18,7 @@
   if (game_data.screen !== 'am_farm') { location.href = game_data.link_base_pure + 'am_farm'; return; }
   if (window.FarmPilot) { window.FarmPilot.toggle(); return; }
 
-  const VERSION = '1.1.0';
+  const VERSION = '1.2.0';
   const K = k => 'farmpilot_' + game_data.world + '_' + k;
   const load = (k, d) => { try { const v = localStorage.getItem(K(k)); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
   const save = (k, v) => { try { localStorage.setItem(K(k), JSON.stringify(v)); } catch (e) { console.warn('FarmPilot: Speichern fehlgeschlagen', e); } };
@@ -27,7 +27,8 @@
   const DEFAULTS = {
     fill: 40,            // Ziel-Auslastung in % der Vorlagen-Kapazität
     maxDist: 25,         // max. Entfernung in Feldern
-    mineLevel: 8,        // Startschätzung Ø Minenstufe der Barbaren (wird pro Ziel gelernt)
+    mineLevel: 3,        // Startschätzung Ø Minenstufe der Barbaren (wird pro Ziel gelernt)
+    maxStore: 3000,      // Mindest-Obergrenze Rohstoffe pro Barbar (wird durch Spähberichte nach oben angepasst)
     useC: true,          // C nutzen, wenn deutlich mehr als B zu holen ist
     newBarbs: true,      // Barbaren, die noch nicht im FA stehen, mit aufnehmen
     newBarbMode: 'A',    // 'A' = erster Angriff mit kleinster Vorlage (enthält Späher), 'spy' = nur Späher
@@ -37,10 +38,19 @@
     escortAxe: 20,       // Begleit-Äxte beim Rammen (+1 Späher)
     ramTable: '2,4,7,10,14,19,24,30,37,45,55,65,77,90,105,120,140,160,180,200',
     skipForeign: true,   // Ziele mit fremdem laufendem Angriff überspringen
-    maxHours: 24         // Produktion höchstens so viele Stunden aufsummieren (Speicher der Barbaren)
+    maxHours: 12,        // Produktion höchstens so viele Stunden aufsummieren
+    cfgVer: 2
   };
   const S = Object.assign({}, DEFAULTS, load('settings', {}));
   const T = load('targets', {});      // gelerntes Wissen pro Barbarendorf
+  // Umstellung auf v1.2: alte, zu hohe Startwerte und aufgeblähte Lernwerte zurücksetzen
+  if ((S.cfgVer || 1) < 2) {
+    if (S.mineLevel === 8) S.mineLevel = DEFAULTS.mineLevel;
+    if (S.maxHours === 24) S.maxHours = DEFAULTS.maxHours;
+    S.cfgVer = 2;
+    Object.values(T).forEach(t => { t.q = 1; delete t.lastRes; });
+    save('settings', S); save('targets', T);
+  }
   const STATS = load('stats', {});    // Statistik pro Tag
   const SESSION = { n: 0, A: 0, B: 0, C: 0, exp: 0, cap: 0, start: Date.now() };
 
@@ -236,17 +246,34 @@
     ROWS.forEach(r => {
       const t = T[r.id] || (T[r.id] = { q: 1, sent: [] });
       t.sent = (t.sent || []).filter(s => s.arr > now - 3 * 864e5);
+      if (r.res != null) t.maxSeen = Math.max(t.maxSeen || 0, r.res);
       if (r.t0 && t.lastT && r.t0 > t.lastT + 60000) {
-        const dtH = (r.t0 - t.lastT) / 3.6e6;
+        const dtH = Math.min((r.t0 - t.lastT) / 3.6e6, S.maxHours || 12);
         const match = t.sent.find(s => Math.abs(s.arr - r.t0) < 5 * 60000);
         const cap = match ? match.cap : (TPL[0] ? TPL[0].cap : 0);
         if (dtH > 0.05 && cap > 0) {
-          const p = t.q * base, obs = cap / dtH;
-          const np = r.full ? Math.max(p * 1.15, obs) : Math.min(p * 0.85, obs);
+          const p = (t.q || 1) * base;
+          const prevLeft = t.lastRes != null ? t.lastRes : 0;
+          let np;
+          if (r.full && r.res != null) {
+            // volle Beute + Späher: produziert = Beute (= Kapazität) + Rest jetzt − Rest vorher → echte Messung
+            const est = Math.max(0, cap + r.res - prevLeft) / dtH;
+            np = 0.5 * p + 0.5 * est;
+          } else if (r.full) {
+            // volle Beute ohne Spähdaten: nur Untergrenze bekannt
+            np = Math.max(p * 0.9, cap / dtH);
+          } else {
+            // teilweise Beute: Dorf leer geräumt, es war weniger als die Kapazität da → Obergrenze
+            const ub = Math.max(0, cap - prevLeft) / dtH;
+            np = Math.min(p, ub * 0.75);
+          }
           t.q = Math.min(5, Math.max(0.05, np / base));
         }
       }
-      if (r.t0 && (!t.lastT || r.t0 > t.lastT)) t.lastT = r.t0;
+      if (r.t0 && (!t.lastT || r.t0 > t.lastT)) {
+        t.lastT = r.t0;
+        t.lastRes = r.res != null ? r.res : (r.full ? null : 0);
+      }
       t.seen = now;
     });
     for (const id in T) if (T[id].seen && now - T[id].seen > 14 * 864e5) delete T[id];
@@ -259,8 +286,10 @@
     const prev = (t.sent || []).filter(s => s.arr < arr && (!from || s.arr > from)).sort((a, b) => b.arr - a.arr)[0];
     if (prev) { from = prev.arr; r0 = 0; }
     if (!from) return null;
-    const hours = Math.min(Math.max(0, arr - from) / 3.6e6, S.maxHours || 24);
-    return r0 + (t.q || 1) * base * hours;
+    const hours = Math.min(Math.max(0, arr - from) / 3.6e6, S.maxHours || 12);
+    const store = Math.max(S.maxStore || 0, (t.maxSeen || 0) * 1.1);
+    const e = r0 + (t.q || 1) * base * hours;
+    return store > 0 ? Math.min(e, store) : e;
   }
 
   // ---------------------------------------------------------------- Planen
@@ -489,9 +518,9 @@
 
   function renderDue() {
     if (!QUEUE.length) return '<div class="hint">Gerade ist kein Angriff fällig. Auslastung senken oder unter „Wartend“ schauen.</div>';
-    return '<table><tr><th>#</th><th>Ziel</th><th>V</th><th class="r">F</th><th class="r">erw.</th><th class="r">Ertrag</th></tr>' +
+    return '<table><tr><th>#</th><th>Ziel</th><th>V</th><th class="r">F</th><th class="r">erw.</th><th class="r">Ress/h</th></tr>' +
       QUEUE.slice(0, 40).map((j, i) => '<tr><td>' + (i + 1) + '</td><td>' + coord(j.r) + (j.r.isNew ? ' <i>neu</i>' : '') + '</td><td><b>' + (j.c ? 'C' : j.tpl.key) + '</b></td><td class="r">' + j.d.toFixed(1) +
-        '</td><td class="r">' + (j.exp == null ? '?' : fmt(j.exp)) + '</td><td class="r">' + qCell(j.q) + '</td></tr>').join('') +
+        '</td><td class="r">' + (j.exp == null ? '?' : fmt(j.exp)) + '</td><td class="r">' + fmt(j.q * baseProd()) + ' ' + qCell(j.q) + '</td></tr>').join('') +
       '</table>' + (QUEUE.length > 40 ? '<div class="hint">… und ' + (QUEUE.length - 40) + ' weitere</div>' : '') +
       '<div class="hint">Ertrag = gelernter Ertrag des Ziels im Vergleich zur Schätzung. Niedrige Werte bedeuten meistens, dass dort jemand mitfarmt.</div>';
   }
@@ -547,7 +576,8 @@
     return '<div class="set">' +
       n('maxDist', 'Max. Entfernung (Felder)') +
       n('mineLevel', 'Startschätzung Ø Minenstufe', 'Nur die Startschätzung. Danach lernt das Skript für jedes Dorf selbst.') +
-      n('maxHours', 'Produktion max. aufsummieren (Std.)', 'Grenzt die Schätzung ein, weil der Speicher der Barbaren begrenzt ist.') +
+      n('maxHours', 'Produktion max. aufsummieren (Std.)') +
+      n('maxStore', 'Max. Rohstoffe pro Barbar', 'Obergrenze der Schätzung. Höhere Werte aus Spähberichten werden automatisch übernommen.') +
       c('useC', 'C nutzen, wenn deutlich mehr als B zu holen ist') +
       c('newBarbs', 'Neue Barbaren (noch nicht im FA) aufnehmen') +
       s('newBarbMode', 'Neue Barbaren zuerst', [['A', 'mit kleinster Vorlage (enthält Späher)'], ['spy', 'nur spähen']]) +
