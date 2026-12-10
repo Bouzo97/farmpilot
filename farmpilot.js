@@ -1,5 +1,5 @@
 /*!
- * FarmPilot v1.2.1 – Farm-Assistent-Helfer für Die Stämme (nur Barbaren)
+ * FarmPilot v1.2.2 – Farm-Assistent-Helfer für Die Stämme (nur Barbaren)
  *
  * Regeln, an die sich das Skript hält:
  *  - liest nur Seiten der eigenen Welt (Farm-Assistent, Truppenübersicht,
@@ -18,7 +18,7 @@
   if (game_data.screen !== 'am_farm') { location.href = game_data.link_base_pure + 'am_farm'; return; }
   if (window.FarmPilot) { window.FarmPilot.toggle(); return; }
 
-  const VERSION = '1.2.1';
+  const VERSION = '1.2.2';
   const K = k => 'farmpilot_' + game_data.world + '_' + k;
   const load = (k, d) => { try { const v = localStorage.getItem(K(k)); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
   const save = (k, v) => { try { localStorage.setItem(K(k), JSON.stringify(v)); } catch (e) { console.warn('FarmPilot: Speichern fehlgeschlagen', e); } };
@@ -321,7 +321,7 @@
 
     const special = (type, r, near) => {
       const t0 = T[r.id] || {};
-      const mult = (type === 'ram' && t0.specialType === 'ram' && t0.ramWall === r.wall) ? (t0.ramMult || 1) * 1.5 : 1;
+      const mult = (type === 'ram' && t0.lastRamAt && r.t0 > t0.lastRamAt && t0.ramWall === r.wall) ? (t0.ramMult || 1) * 1.5 : 1;
       const need = type === 'spy' ? { spy: S.spyCount } : { axe: S.escortAxe, spy: 1, ram: Math.ceil(ramFor(r.wall) * mult) };
       const o = near.find(o => has(o.v, need)) || near[0];
       const ok = has(o.v, need);
@@ -333,17 +333,23 @@
       const near = VILLS.map(v => ({ v, d: dist(v, r) })).filter(o => o.d > 0 && o.d <= S.maxDist).sort((a, b) => a.d - b.d);
       if (!near.length) continue;
       const t = T[r.id] || { q: 1, sent: [] };
+      let rammed = false;
       if (t.specialAt) {
-        const fresh = r.t0 && r.t0 > t.specialAt;           // neuer Bericht seit dem Öffnen
-        if (!fresh && now - t.specialAt < 2 * 3.6e6) continue;
+        const fresh = r.t0 && r.t0 > t.specialAt;           // neuer FA-Bericht seit dem Öffnen
+        if (fresh) { delete t.specialAt; delete t.specialType; delete t.specialArr; }
+        else if (now < (t.specialArr || t.specialAt + 2 * 3.6e6) + 10 * 60000) continue;   // noch unterwegs
+        else if (t.specialType === 'ram') rammed = true;    // Rammen angekommen, FA kennt das Ergebnis noch nicht
       }
+      const wall = rammed ? 0 : r.wall;
       const ownPend = (t.sent || []).some(s => s.arr > now);
       if (r.foreign && !ownPend && S.skipForeign) continue;
       if (r.isNew && ownPend) continue;
 
       if (r.isNew && S.newBarbMode === 'spy') { special('spy', r, near); continue; }
-      if (/red|yellow/.test(r.color)) { special('spy', r, near); continue; }
-      if (r.wall > 0) { if (S.wallMode === 'ram' && r.wall <= S.maxRamWall) special('ram', r, near); continue; }
+      // Wall zuerst: gelbe/rote Berichte bei Wall-Dörfern kommen meist vom Wall selbst → direkt rammen
+      if (wall > 0) { if (S.wallMode === 'ram' && wall <= S.maxRamWall) special('ram', r, near); continue; }
+      // kein Wall, aber Verluste → vermutlich Truppen im Dorf → spähen (nur wenn nicht gerade gerammt)
+      if (!rammed && /red|yellow/.test(r.color)) { special('spy', r, near); continue; }
 
       if (r.isNew) {
         const o = near.find(o => has(o.v, smallest.units));
@@ -432,7 +438,9 @@
     const t = T[s.r.id] || (T[s.r.id] = { q: 1, sent: [] });
     t.specialAt = Date.now();
     t.specialType = s.type;
-    if (s.type === 'ram') { t.ramWall = s.r.wall; t.ramMult = s.mult || 1; }
+    const slow = Math.max(...Object.keys(s.need).filter(u => s.need[u] > 0).map(u => (WORLD.units[u] || {}).speed || 0));
+    t.specialArr = Date.now() + s.d * slow * 60000;
+    if (s.type === 'ram') { t.ramWall = s.r.wall; t.ramMult = s.mult || 1; t.lastRamAt = Date.now(); }
     delete t.specialUntil;
     t.seen = Date.now();
     save('targets', T);
@@ -537,7 +545,7 @@
 
   function renderSpecial() {
     if (!SPECIAL.length) return '<div class="hint">Keine Späh- oder Rammangriffe nötig.</div>';
-    return '<div class="hint">Öffnet den Versammlungsplatz mit vorausgefüllten Truppen. Dort wie gewohnt abschicken. Das Ziel bleibt ausgeblendet, bis ein neuer Bericht da ist (höchstens 2 h). Nach dem Spähen: ⟳ Daten neu laden, dann erscheinen die Rammangriffe. Bleibt der Wall nach dem Rammen gleich, schlägt das Skript 50 % mehr Rammen vor.</div>' +
+    return '<div class="hint">Öffnet den Versammlungsplatz mit vorausgefüllten Truppen. Dort wie gewohnt abschicken. Das Ziel bleibt ausgeblendet, bis die Truppen angekommen sind. Nach dem Rammen kommt das Dorf in „Fällig“, damit ein normaler Farmangriff (mit Späher) den neuen Wall im Farm-Assistenten sichtbar macht. Ist der Wall dann noch gleich hoch, schlägt das Skript 50 % mehr Rammen vor.</div>' +
       '<table><tr><th>Art</th><th>Ziel</th><th>Truppen</th><th class="r">F</th><th></th></tr>' +
       SPECIAL.map((s, i) => '<tr><td>' + (s.type === 'spy' ? icon('spy') + ' Spähen' : icon('ram') + ' <b>Rammen</b> · Wall ' + s.r.wall + (s.mult > 1 ? ' <small>(+50 %)</small>' : '')) + '</td><td>' + coord(s.r) + '</td><td>' +
         Object.entries(s.need).map(([u, n]) => n + ' ' + icon(u)).join(' ') + (s.ok ? '' : ' <span class="bad">fehlt</span>') +
