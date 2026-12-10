@@ -1,5 +1,5 @@
 /*!
- * FarmPilot v1.2.0 – Farm-Assistent-Helfer für Die Stämme (nur Barbaren)
+ * FarmPilot v1.2.1 – Farm-Assistent-Helfer für Die Stämme (nur Barbaren)
  *
  * Regeln, an die sich das Skript hält:
  *  - liest nur Seiten der eigenen Welt (Farm-Assistent, Truppenübersicht,
@@ -18,7 +18,7 @@
   if (game_data.screen !== 'am_farm') { location.href = game_data.link_base_pure + 'am_farm'; return; }
   if (window.FarmPilot) { window.FarmPilot.toggle(); return; }
 
-  const VERSION = '1.2.0';
+  const VERSION = '1.2.1';
   const K = k => 'farmpilot_' + game_data.world + '_' + k;
   const load = (k, d) => { try { const v = localStorage.getItem(K(k)); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
   const save = (k, v) => { try { localStorage.setItem(K(k), JSON.stringify(v)); } catch (e) { console.warn('FarmPilot: Speichern fehlgeschlagen', e); } };
@@ -80,6 +80,7 @@
 
   // Barbaren-Produktion pro Stunde (alle drei Minen) aus Ø Minenstufe
   const baseProd = () => 3 * 30 * Math.pow(1.163118, Math.max(1, S.mineLevel) - 1) * (WORLD ? WORLD.speed : 1);
+  const icon = u => '<img src="' + (window.image_base || '/graphic/') + 'unit/unit_' + u + '.png" style="height:16px;vertical-align:middle" alt="' + u + '">';
   const ramFor = w => { const t = String(S.ramTable).split(',').map(num); return t[Math.min(w, t.length) - 1] || t[t.length - 1] || 0; };
 
   // ---------------------------------------------------------------- Daten laden
@@ -185,16 +186,25 @@
       const dot = tr.querySelector('img[src*="dots/"]');
       const color = dot ? ((dot.getAttribute('src').match(/dots\/([a-z_]+)\./) || [])[1] || 'none') : 'none';
       const full = !!tr.querySelector('img[src*="max_loot/1"]');
-      const dateCell = idx.date >= 0 && tds[idx.date] ? tds[idx.date] : [...tds].find(td => /\d{1,2}:\d{2}:\d{2}/.test(td.textContent));
+      // Feste Reihenfolge im FA: … Datum | Rohstoffe | Wall | Entfernung | A | B | C …
+      // → Zellen relativ zum A-Button bestimmen, Überschrift nur als Rückfall
+      const aTd = tr.querySelector('a.farm_icon_a') ? tr.querySelector('a.farm_icon_a').closest('td') : null;
+      const ai = aTd ? [...tds].indexOf(aTd) : -1;
+      const rel = k => (ai >= k ? tds[ai - k] : null);
+      const isWall = td => td && /^\s*(\d{1,2}|\?|-)\s*$/.test(td.textContent);
+      const wallTd = isWall(rel(2)) ? rel(2) : (idx.wall >= 0 && isWall(tds[idx.wall]) ? tds[idx.wall] : null);
+      const resTd = rel(3) && (rel(3).textContent.match(/\d[\d.]*/g) || []).length >= 3 ? rel(3) : (idx.res >= 0 ? tds[idx.res] : null);
+      const dateTd = rel(4) && /\d{1,2}:\d{2}/.test(rel(4).textContent) ? rel(4) : null;
+      const dateCell = dateTd || (idx.date >= 0 && tds[idx.date] && /\d{1,2}:\d{2}/.test(tds[idx.date].textContent) ? tds[idx.date] : [...tds].find(td => /\d{1,2}:\d{2}:\d{2}/.test(td.textContent)));
       const t0 = dateCell ? parseFaDate(dateCell.textContent) : null;
       let res = null;
-      const resCell = idx.res >= 0 ? tds[idx.res] : null;
+      const resCell = resTd;
       if (resCell) {
         const nums = (resCell.textContent.match(/\d[\d.]*/g) || []).map(num);
         if (nums.length >= 3) res = nums[0] + nums[1] + nums[2];
       }
       let wall = null;
-      if (idx.wall >= 0 && tds[idx.wall]) { const w = parseInt(tds[idx.wall].textContent, 10); wall = isNaN(w) ? null : w; }
+      if (wallTd) { const w = parseInt(wallTd.textContent, 10); wall = isNaN(w) ? null : w; }
       let reportId = null;
       const cBtn = tr.querySelector('a.farm_icon_c');
       if (cBtn && !/disabled/.test(cBtn.className)) {
@@ -529,8 +539,8 @@
     if (!SPECIAL.length) return '<div class="hint">Keine Späh- oder Rammangriffe nötig.</div>';
     return '<div class="hint">Öffnet den Versammlungsplatz mit vorausgefüllten Truppen. Dort wie gewohnt abschicken. Das Ziel bleibt ausgeblendet, bis ein neuer Bericht da ist (höchstens 2 h). Nach dem Spähen: ⟳ Daten neu laden, dann erscheinen die Rammangriffe. Bleibt der Wall nach dem Rammen gleich, schlägt das Skript 50 % mehr Rammen vor.</div>' +
       '<table><tr><th>Art</th><th>Ziel</th><th>Truppen</th><th class="r">F</th><th></th></tr>' +
-      SPECIAL.map((s, i) => '<tr><td>' + (s.type === 'spy' ? '🔍 Spähen' : '🐏 Wall ' + s.r.wall + (s.mult > 1 ? ' <small>(+50 %)</small>' : '')) + '</td><td>' + coord(s.r) + '</td><td>' +
-        Object.entries(s.need).map(([u, n]) => n + ' ' + u).join(', ') + (s.ok ? '' : ' <span class="bad">fehlt</span>') +
+      SPECIAL.map((s, i) => '<tr><td>' + (s.type === 'spy' ? icon('spy') + ' Spähen' : icon('ram') + ' <b>Rammen</b> · Wall ' + s.r.wall + (s.mult > 1 ? ' <small>(+50 %)</small>' : '')) + '</td><td>' + coord(s.r) + '</td><td>' +
+        Object.entries(s.need).map(([u, n]) => n + ' ' + icon(u)).join(' ') + (s.ok ? '' : ' <span class="bad">fehlt</span>') +
         '</td><td class="r">' + s.d.toFixed(1) + '</td><td><button class="btn2" data-a="special" data-i="' + i + '">Öffnen</button></td></tr>').join('') + '</table>';
   }
 
