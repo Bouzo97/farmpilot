@@ -1,5 +1,5 @@
 /*!
- * FarmPilot v1.0.1 – Farm-Assistent-Helfer für Die Stämme (nur Barbaren)
+ * FarmPilot v1.1.0 – Farm-Assistent-Helfer für Die Stämme (nur Barbaren)
  *
  * Regeln, an die sich das Skript hält:
  *  - liest nur Seiten der eigenen Welt (Farm-Assistent, Truppenübersicht,
@@ -18,7 +18,7 @@
   if (game_data.screen !== 'am_farm') { location.href = game_data.link_base_pure + 'am_farm'; return; }
   if (window.FarmPilot) { window.FarmPilot.toggle(); return; }
 
-  const VERSION = '1.0.1';
+  const VERSION = '1.1.0';
   const K = k => 'farmpilot_' + game_data.world + '_' + k;
   const load = (k, d) => { try { const v = localStorage.getItem(K(k)); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
   const save = (k, v) => { try { localStorage.setItem(K(k), JSON.stringify(v)); } catch (e) { console.warn('FarmPilot: Speichern fehlgeschlagen', e); } };
@@ -159,7 +159,7 @@
     const ths = [...(table.querySelector('tr') || document.createElement('tr')).querySelectorAll('th')];
     const f = fn => ths.findIndex(fn);
     return {
-      wall: f(th => th.querySelector('img[src*="wall"]') || /\bwall\b/i.test(th.textContent)),
+      wall: f(th => th.querySelector('img[src*="wall"], img[title*="Wall" i], img[alt*="Wall" i]') || /\bwall\b/i.test(th.textContent + ' ' + (th.title || ''))),
       date: f(th => /datum|date|zeit|time/i.test(th.textContent)),
       res: f(th => th.querySelector('img[src*="res."], img[src*="/res"]') || /rohstoff|resource/i.test(th.textContent))
     };
@@ -281,18 +281,23 @@
     }
 
     const special = (type, r, near) => {
-      const need = type === 'spy' ? { spy: S.spyCount } : { axe: S.escortAxe, spy: 1, ram: ramFor(r.wall) };
+      const t0 = T[r.id] || {};
+      const mult = (type === 'ram' && t0.specialType === 'ram' && t0.ramWall === r.wall) ? (t0.ramMult || 1) * 1.5 : 1;
+      const need = type === 'spy' ? { spy: S.spyCount } : { axe: S.escortAxe, spy: 1, ram: Math.ceil(ramFor(r.wall) * mult) };
       const o = near.find(o => has(o.v, need)) || near[0];
       const ok = has(o.v, need);
       if (ok) take(o.v, need);
-      SPECIAL.push({ type, r, v: o.v, d: o.d, need, ok });
+      SPECIAL.push({ type, r, v: o.v, d: o.d, need, ok, mult });
     };
 
     for (const r of targets) {
       const near = VILLS.map(v => ({ v, d: dist(v, r) })).filter(o => o.d > 0 && o.d <= S.maxDist).sort((a, b) => a.d - b.d);
       if (!near.length) continue;
       const t = T[r.id] || { q: 1, sent: [] };
-      if (t.specialUntil && t.specialUntil > now) continue;
+      if (t.specialAt) {
+        const fresh = r.t0 && r.t0 > t.specialAt;           // neuer Bericht seit dem Öffnen
+        if (!fresh && now - t.specialAt < 2 * 3.6e6) continue;
+      }
       const ownPend = (t.sent || []).some(s => s.arr > now);
       if (r.foreign && !ownPend && S.skipForeign) continue;
       if (r.isNew && ownPend) continue;
@@ -337,6 +342,7 @@
       }
     }
     QUEUE.sort((a, b) => b.score - a.score);
+    SPECIAL.sort((a, b) => (a.type === b.type ? a.d - b.d : a.type === 'ram' ? -1 : 1));
     WAIT.sort((a, b) => a.waitMs - b.waitMs);
   }
 
@@ -385,7 +391,10 @@
     let url = linkFor(s.v.id, 'place&target=' + s.r.id);
     Object.entries(s.need).forEach(([u, n]) => { if (n > 0) url += '&' + u + '=' + n; });
     const t = T[s.r.id] || (T[s.r.id] = { q: 1, sent: [] });
-    t.specialUntil = Date.now() + 30 * 60000;
+    t.specialAt = Date.now();
+    t.specialType = s.type;
+    if (s.type === 'ram') { t.ramWall = s.r.wall; t.ramMult = s.mult || 1; }
+    delete t.specialUntil;
     t.seen = Date.now();
     save('targets', T);
     SPECIAL.splice(i, 1);
@@ -489,9 +498,9 @@
 
   function renderSpecial() {
     if (!SPECIAL.length) return '<div class="hint">Keine Späh- oder Rammangriffe nötig.</div>';
-    return '<div class="hint">Öffnet den Versammlungsplatz mit vorausgefüllten Truppen. Dort wie gewohnt abschicken. Das Ziel wird 30 Min ausgeblendet.</div>' +
+    return '<div class="hint">Öffnet den Versammlungsplatz mit vorausgefüllten Truppen. Dort wie gewohnt abschicken. Das Ziel bleibt ausgeblendet, bis ein neuer Bericht da ist (höchstens 2 h). Nach dem Spähen: ⟳ Daten neu laden, dann erscheinen die Rammangriffe. Bleibt der Wall nach dem Rammen gleich, schlägt das Skript 50 % mehr Rammen vor.</div>' +
       '<table><tr><th>Art</th><th>Ziel</th><th>Truppen</th><th class="r">F</th><th></th></tr>' +
-      SPECIAL.map((s, i) => '<tr><td>' + (s.type === 'spy' ? '🔍 Spähen' : '🐏 Wall ' + s.r.wall) + '</td><td>' + coord(s.r) + '</td><td>' +
+      SPECIAL.map((s, i) => '<tr><td>' + (s.type === 'spy' ? '🔍 Spähen' : '🐏 Wall ' + s.r.wall + (s.mult > 1 ? ' <small>(+50 %)</small>' : '')) + '</td><td>' + coord(s.r) + '</td><td>' +
         Object.entries(s.need).map(([u, n]) => n + ' ' + u).join(', ') + (s.ok ? '' : ' <span class="bad">fehlt</span>') +
         '</td><td class="r">' + s.d.toFixed(1) + '</td><td><button class="btn2" data-a="special" data-i="' + i + '">Öffnen</button></td></tr>').join('') + '</table>';
   }
@@ -605,7 +614,7 @@
       learn();
       plan();
       loaded = true;
-      setStatus(VILLS.length + ' Dörfer · ' + ROWS.length + ' FA-Ziele · ' + TPL.map(t => t.key + ' = ' + fmt(t.cap)).join(', ') + ' Kapazität');
+      setStatus(VILLS.length + ' Dörfer · ' + ROWS.length + ' FA-Ziele (' + ROWS.filter(r => r.wall > 0).length + ' mit Wall) · ' + TPL.map(t => t.key + ' = ' + fmt(t.cap)).join(', ') + ' Kapazität');
       render();
     } catch (err) {
       console.error(err);
