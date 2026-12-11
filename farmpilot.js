@@ -1,5 +1,5 @@
 /*!
- * FarmPilot v1.2.2 – Farm-Assistent-Helfer für Die Stämme (nur Barbaren)
+ * FarmPilot v1.2.3 – Farm-Assistent-Helfer für Die Stämme (nur Barbaren)
  *
  * Regeln, an die sich das Skript hält:
  *  - liest nur Seiten der eigenen Welt (Farm-Assistent, Truppenübersicht,
@@ -18,7 +18,7 @@
   if (game_data.screen !== 'am_farm') { location.href = game_data.link_base_pure + 'am_farm'; return; }
   if (window.FarmPilot) { window.FarmPilot.toggle(); return; }
 
-  const VERSION = '1.2.2';
+  const VERSION = '1.2.3';
   const K = k => 'farmpilot_' + game_data.world + '_' + k;
   const load = (k, d) => { try { const v = localStorage.getItem(K(k)); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
   const save = (k, v) => { try { localStorage.setItem(K(k), JSON.stringify(v)); } catch (e) { console.warn('FarmPilot: Speichern fehlgeschlagen', e); } };
@@ -29,7 +29,9 @@
     maxDist: 25,         // max. Entfernung in Feldern
     mineLevel: 3,        // Startschätzung Ø Minenstufe der Barbaren (wird pro Ziel gelernt)
     maxStore: 3000,      // Mindest-Obergrenze Rohstoffe pro Barbar (wird durch Spähberichte nach oben angepasst)
-    useC: true,          // C nutzen, wenn deutlich mehr als B zu holen ist
+    useC: true,          // C nur, wenn ein frischer Spähbericht sicher viele Rohstoffe zeigt
+    cMaxAge: 2,          // Spähbericht höchstens so viele Stunden alt
+    cMinFactor: 2,       // erspähte Rohstoffe mind. das X-fache der B-Kapazität
     newBarbs: true,      // Barbaren, die noch nicht im FA stehen, mit aufnehmen
     newBarbMode: 'A',    // 'A' = erster Angriff mit kleinster Vorlage (enthält Späher), 'spy' = nur Späher
     spyCount: 1,         // Späher beim reinen Spähen
@@ -371,7 +373,13 @@
       }
 
       if (chosen) {
-        const useC = canC && r.reportId && r.res != null && chosen.tpl === biggest && chosen.exp > 1.3 * biggest.cap;
+        // C nur bei Sicherheit: frischer Bericht, erspähte Rohstoffe allein schon groß,
+        // seitdem kein eigener Angriff angekommen und kaum Mitfarmer – sonst B
+        const sinceReport = (t.sent || []).some(x => r.t0 && x.arr > r.t0 && x.arr < chosen.arr);
+        const useC = canC && r.reportId && r.res != null && r.t0 && chosen.tpl === biggest &&
+          (now - r.t0) <= (S.cMaxAge || 2) * 3.6e6 &&
+          r.res >= (S.cMinFactor || 2) * biggest.cap &&
+          !sinceReport && (t.q || 1) >= 0.5;
         take(chosen.o.v, chosen.tpl.units);
         const cap = useC ? chosen.exp : chosen.tpl.cap;
         const hours = chosen.o.d * chosen.tpl.speed / 60;
@@ -596,7 +604,9 @@
       n('mineLevel', 'Startschätzung Ø Minenstufe', 'Nur die Startschätzung. Danach lernt das Skript für jedes Dorf selbst.') +
       n('maxHours', 'Produktion max. aufsummieren (Std.)') +
       n('maxStore', 'Max. Rohstoffe pro Barbar', 'Obergrenze der Schätzung. Höhere Werte aus Spähberichten werden automatisch übernommen.') +
-      c('useC', 'C nutzen, wenn deutlich mehr als B zu holen ist') +
+      c('useC', 'C nutzen (nur bei sicherem, frischem Spähbericht)') +
+      n('cMaxAge', 'C: Spähbericht max. alt (Std.)') +
+      n('cMinFactor', 'C: erspähte Rohstoffe mind. ×B-Kapazität', 'Ist der Bericht älter, zeigt er zu wenig Rohstoffe oder war seitdem schon jemand da, schickt das Skript B.') +
       c('newBarbs', 'Neue Barbaren (noch nicht im FA) aufnehmen') +
       s('newBarbMode', 'Neue Barbaren zuerst', [['A', 'mit kleinster Vorlage (enthält Späher)'], ['spy', 'nur spähen']]) +
       n('spyCount', 'Späher beim reinen Spähen') +
